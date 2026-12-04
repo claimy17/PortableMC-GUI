@@ -64,3 +64,6 @@ Unsigned open-source binaries may trigger OS warnings:
 ## License
 
 MIT License. `PortableMC` is developed by its respective authors.
+
+![GitHub all releases](https://shields.io)
+
