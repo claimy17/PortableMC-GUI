@@ -11,6 +11,7 @@
 #include <math.h>
 
 #pragma comment(lib, "msimg32.lib")
+#pragma comment(lib, "winmm.lib")
 
 #define ID_COMBO_AUTH      100
 #define ID_EDIT_USER       101
@@ -31,6 +32,7 @@
 #define ID_BTN_BOOST_FPS   116
 #define ID_BTN_ISOLATED    117
 #define ID_BTN_AUTOCLOSE   118
+#define ID_BTN_IMPORT_WORLD 119
 
 #define ID_MENU_BASE       2000
 
@@ -43,7 +45,7 @@
 
 HWND hBtnAuth, hEditUser, hBtnLogin, hBtnLoader, hBtnVersion, hBtnSnap, hBtnBeta, hEditDir, hEditLog, hBtnLaunch, hBtnTheme;
 HWND hTitle, lblLoader, hVer, lblVer, lblDir, btnMod, btnBrowse, btnSkin, btnCape;
-HWND btnSearchMods, btnBoostFps, hBtnIsolated, hBtnAutoClose;
+HWND btnSearchMods, btnBoostFps, hBtnIsolated, hBtnAutoClose, btnWorld;
 int isIsolated = 0;
 int isAutoClose = 1;
 void ShowCustomAlert(HWND parent, const char* title, const char* message, const char* folderPath);
@@ -68,6 +70,8 @@ WNDPROC origBtnProc = NULL;
 WNDPROC origEditProc = NULL;
 
 HBRUSH hBrushInput = NULL;
+HBITMAP hBgCacheBmp = NULL;
+int bgCacheW = 0, bgCacheH = 0;
 
 const char* LOADERS[] = { "Vanilla", "fabric", "forge", "neoforge", "quilt" };
 
@@ -157,17 +161,8 @@ void RebuildVersionList() {
     int fetched = FetchMojangVersions(activeVersions, 1024, showSnapshots, showBetas);
     if (fetched > 0) {
         activeVersionCount = fetched;
-        BOOL found = FALSE;
-        for (int i = 0; i < activeVersionCount; i++) {
-            if (strcmp(activeVersions[i], selectedVersion) == 0) {
-                found = TRUE;
-                break;
-            }
-        }
-        if (!found) {
-            strcpy(selectedVersion, activeVersions[0]);
-            if (hBtnVersion) SetWindowTextA(hBtnVersion, selectedVersion);
-        }
+        strcpy(selectedVersion, activeVersions[0]);
+        if (hBtnVersion) SetWindowTextA(hBtnVersion, selectedVersion);
         return;
     }
 
@@ -185,24 +180,33 @@ void RebuildVersionList() {
             strcpy(activeVersions[activeVersionCount++], VERSIONS_BETA[i]);
         }
     }
+
+    if (activeVersionCount > 0) {
+        strcpy(selectedVersion, activeVersions[0]);
+        if (hBtnVersion) SetWindowTextA(hBtnVersion, selectedVersion);
+    }
 }
 
 void UpdateThemeBrushes(HWND hwnd) {
     if (hBrushInput) DeleteObject(hBrushInput);
     hBrushInput = CreateSolidBrush(GetCardBgColor());
 
+    if (hBgCacheBmp) { DeleteObject(hBgCacheBmp); hBgCacheBmp = NULL; }
+
     BOOL dark = isDarkTheme ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
     if (hEditLog) {
-        SetWindowTheme(hEditLog, isDarkTheme ? L"DarkMode_Explorer" : L"Explorer", NULL);
-
-        RECT rc;
-        GetClientRect(hEditLog, &rc);
-        HRGN hRgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 14, 14);
-        SetWindowRgn(hEditLog, hRgn, TRUE);
+        typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+        HMODULE hUx = LoadLibraryA("uxtheme.dll");
+        if (hUx) {
+            PFN_SetWindowTheme pSetTheme = (PFN_SetWindowTheme)GetProcAddress(hUx, "SetWindowTheme");
+            if (pSetTheme) pSetTheme(hEditLog, isDarkTheme ? L"DarkMode_Explorer" : L"Explorer", NULL);
+            FreeLibrary(hUx);
+        }
     }
 
+    RedrawWindow(hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     InvalidateRect(hwnd, NULL, TRUE);
     UpdateWindow(hwnd);
 }
@@ -216,17 +220,55 @@ void DrawDownArrow(HDC hdc, int cx, int cy, COLORREF col) {
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
 }
+#define IDT_INTRO_ANIM  901
+int introFrame = 0;
+const int INTRO_MAX_FRAMES = 95;
+BOOL showIntro = TRUE;
+
+#define IDT_UI_ENTRANCE 902
+#define IDT_HOVER_GLOW  903
+#define IDT_BG_DOTS 904
+int bgDotPhase = 0;
+
+HWND seqCtrls[32];
+int seqCtrlCount = 0;
+int seqIndex = 0;
+HWND hSeqGlowBtn = NULL;
+int hoverGlowPos = 0;
+
+int hoverMouseX = 0, hoverMouseY = 0;
 
 LRESULT CALLBACK RoundedCtrlProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     if (uMsg == WM_MOUSEMOVE) {
+        hoverMouseX = (short)LOWORD(lParam);
+        hoverMouseY = (short)HIWORD(lParam);
         if (hHoveredBtn != hwnd) {
+            HWND prev = hHoveredBtn;
             hHoveredBtn = hwnd;
+            if (prev && IsWindow(prev)) InvalidateRect(prev, NULL, FALSE);
+            if (hSeqGlowBtn && hSeqGlowBtn != hwnd && IsWindow(hSeqGlowBtn)) {
+                HWND oldSeq = hSeqGlowBtn;
+                hSeqGlowBtn = NULL;
+                KillTimer(oldSeq, IDT_HOVER_GLOW);
+                InvalidateRect(oldSeq, NULL, FALSE);
+            }
             TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
             TrackMouseEvent(&tme);
+        }
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    } else if (uMsg == WM_TIMER && wParam == IDT_HOVER_GLOW) {
+        hoverGlowPos = (hoverGlowPos + 4) % 360;
+        InvalidateRect(hwnd, NULL, FALSE);
+        if (hSeqGlowBtn == hwnd && hoverGlowPos >= 352) {
+            hSeqGlowBtn = NULL;
+            KillTimer(hwnd, IDT_HOVER_GLOW);
             InvalidateRect(hwnd, NULL, FALSE);
         }
+        return 0;
     } else if (uMsg == WM_MOUSELEAVE) {
         if (hHoveredBtn == hwnd) {
+            KillTimer(hwnd, IDT_HOVER_GLOW);
             hHoveredBtn = NULL;
             InvalidateRect(hwnd, NULL, FALSE);
         }
@@ -292,11 +334,6 @@ void BrowseFolder(HWND hwnd) {
     }
 }
 
-#define IDT_INTRO_ANIM 901
-int introFrame = 0;
-const int INTRO_MAX_FRAMES = 95;
-BOOL showIntro = TRUE;
-
 void GetEffectiveGameDir(char* outDir, size_t maxLen) {
     char base[MAX_PATH] = { 0 };
     GetWindowTextA(hEditDir, base, MAX_PATH);
@@ -343,7 +380,7 @@ void LoadConfigWin() {
         else if (strncmp(line, "auth=", 5) == 0) authMode = atoi(line + 5);
         else if (strncmp(line, "user=", 5) == 0) SetWindowTextA(hEditUser, line + 5);
         else if (strncmp(line, "loader=", 7) == 0) loaderIdx = atoi(line + 7);
-        else if (strncmp(line, "ver=", 4) == 0) strncpy(selectedVersion, line + 4, sizeof(selectedVersion) - 1);
+//      else if (strncmp(line, "ver=", 4) == 0) strncpy(selectedVersion, line + 4, sizeof(selectedVersion) - 1);
         else if (strncmp(line, "dir=", 4) == 0 && strlen(line + 4) > 0) SetWindowTextA(hEditDir, line + 4);
         else if (strncmp(line, "isolated=", 9) == 0) isIsolated = atoi(line + 9);
         else if (strncmp(line, "autoclose=", 10) == 0) isAutoClose = atoi(line + 10);
@@ -411,21 +448,42 @@ LRESULT CALLBACK SearchInputProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPa
             HDC hdc = (HDC)wParam;
             RECT rc;
             GetClientRect(hwnd, &rc);
-            COLORREF cTop = GetGradTopColor();
-            COLORREF cBot = GetGradBottomColor();
-            TRIVERTEX v[2] = {
-                { 0, 0, (COLOR16)(GetRValue(cTop) << 8), (COLOR16)(GetGValue(cTop) << 8), (COLOR16)(GetBValue(cTop) << 8), 0 },
-                { rc.right, rc.bottom, (COLOR16)(GetRValue(cBot) << 8), (COLOR16)(GetGValue(cBot) << 8), (COLOR16)(GetBValue(cBot) << 8), 0 }
-            };
-            GRADIENT_RECT gRect = { 0, 1 };
-            GradientFill(hdc, v, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
 
-            HPEN pen = CreatePen(PS_SOLID, 1, GetBorderColor());
-            HBRUSH nullBr = (HBRUSH)GetStockObject(NULL_BRUSH);
-            HGDIOBJ oldP = SelectObject(hdc, pen);
-            HGDIOBJ oldB = SelectObject(hdc, nullBr);
-            RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 20, 20);
-            SelectObject(hdc, oldP); SelectObject(hdc, oldB); DeleteObject(pen);
+            if (!hBgCacheBmp || bgCacheW != w || bgCacheH != h) {
+                if (hBgCacheBmp) DeleteObject(hBgCacheBmp);
+                HDC memDC = CreateCompatibleDC(hdc);
+                hBgCacheBmp = CreateCompatibleBitmap(hdc, w, h);
+                HGDIOBJ oldB = SelectObject(memDC, hBgCacheBmp);
+
+                COLORREF cTop = GetGradTopColor();
+                COLORREF cBot = GetGradBottomColor();
+                TRIVERTEX vertex[2] = {
+                    { 0, 0, (COLOR16)(GetRValue(cTop) << 8), (COLOR16)(GetGValue(cTop) << 8), (COLOR16)(GetBValue(cTop) << 8), 0 },
+                    { w, h, (COLOR16)(GetRValue(cBot) << 8), (COLOR16)(GetGValue(cBot) << 8), (COLOR16)(GetBValue(cBot) << 8), 0 }
+                };
+                GRADIENT_RECT gRect = { 0, 1 };
+                GradientFill(memDC, vertex, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
+
+                COLORREF gridCol = isDarkTheme ? RGB(48, 48, 54) : RGB(212, 218, 228);
+                for (int gx = 16; gx < w; gx += 24) {
+                    for (int gy = 16; gy < h; gy += 24) {
+                        SetPixel(memDC, gx, gy, gridCol);
+                        SetPixel(memDC, gx + 1, gy, gridCol);
+                    }
+                }
+                SelectObject(memDC, oldB);
+                DeleteDC(memDC);
+                bgCacheW = w;
+                bgCacheH = h;
+            }
+
+            HDC cacheDC = CreateCompatibleDC(hdc);
+            HGDIOBJ oldCache = SelectObject(cacheDC, hBgCacheBmp);
+            BitBlt(hdc, 0, 0, w, h, cacheDC, 0, 0, SRCCOPY);
+            SelectObject(cacheDC, oldCache);
+            DeleteDC(cacheDC);
             return 1;
         }
 
@@ -611,6 +669,55 @@ void ImportModJar(HWND hwnd) {
     free(modFile);
 }
 
+void ImportWorldZip(HWND hwnd) {
+    char gameDir[MAX_PATH] = { 0 };
+    GetEffectiveGameDir(gameDir, sizeof(gameDir));
+    if (strlen(gameDir) == 0) {
+        ShowCustomAlert(hwnd, "Missing Game Folder", "Please select a destination game folder first.", NULL);
+        return;
+    }
+
+    char zipFile[MAX_PATH] = { 0 };
+    OPENFILENAMEA ofn = { 0 };
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = "Minecraft World Archive (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = zipFile;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = "Select the world archive (.zip) to import";
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetOpenFileNameA(&ofn)) {
+        char savesFolder[MAX_PATH];
+        snprintf(savesFolder, sizeof(savesFolder), "%s\\saves", gameDir);
+        CreateDirectories(savesFolder);
+
+        char cmd[MAX_PATH * 3];
+        snprintf(cmd, sizeof(cmd),
+            "powershell.exe -NoProfile -Command \"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
+            zipFile, savesFolder);
+
+        STARTUPINFOA si = { sizeof(si) };
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi = { 0 };
+
+        if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 30000);
+            DWORD exitCode = 1;
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+
+            if (exitCode == 0) {
+                ShowCustomAlert(hwnd, "World Imported", "The world archive was extracted to your saves folder!", savesFolder);
+                return;
+            }
+        }
+        ShowCustomAlert(hwnd, "Import Error", "Failed to extract the .zip world archive.", NULL);
+    }
+}
+
 BOOL HasCustomSkinLoaderInMods(const char* modsDir) {
     char searchPath[MAX_PATH];
     snprintf(searchPath, sizeof(searchPath), "%s\\CustomSkinLoader*.jar", modsDir);
@@ -784,39 +891,20 @@ void CleanAndSendLog(HWND hwnd, const char* raw) {
         int bestPct = -1;
 
         for (size_t k = 0; k < j; k++) {
-            if (clean[k] == '(' && k + 3 < j && clean[k + 1] >= '0' && clean[k + 1] <= '9') {
-                char* slash = NULL;
-                long done = strtol(&clean[k + 1], &slash, 10);
-                if (slash && *slash == '/' && *(slash + 1) >= '0' && *(slash + 1) <= '9') {
-                    char* closeParen = NULL;
-                    long total = strtol(slash + 1, &closeParen, 10);
-                    if (closeParen && *closeParen == ')' && total > 0) {
-                        int globalPct = (int)((done * 100) / total);
-                        if (globalPct >= 0 && globalPct <= 100) {
-                            bestPct = globalPct;
-                        }
-                    }
+            if (clean[k] == '%' && k > 0 && clean[k - 1] >= '0' && clean[k - 1] <= '9') {
+                size_t start = k - 1;
+                while (start > 0 && ((clean[start - 1] >= '0' && clean[start - 1] <= '9') || clean[start - 1] == '.')) {
+                    start--;
                 }
-            }
-        }
-
-        if (bestPct <= 0) {
-            for (size_t k = 0; k < j; k++) {
-                if (clean[k] == '%' && k > 0 && clean[k - 1] >= '0' && clean[k - 1] <= '9') {
-                    size_t start = k - 1;
-                    while (start > 0 && ((clean[start - 1] >= '0' && clean[start - 1] <= '9') || clean[start - 1] == '.')) {
-                        start--;
-                    }
-                    double val = atof(&clean[start]);
-                    int pct = (int)val;
-                    if (pct >= 0 && pct <= 100) {
-                        bestPct = pct;
-                    }
+                int pct = (int)(atof(&clean[start]) + 0.5);
+                if (pct >= 0 && pct <= 100) {
+                    bestPct = pct;
                 }
             }
         }
 
         if (bestPct >= 0 && isRunningCmd) {
+            isDownloading = TRUE;
             downloadPercent = bestPct;
             InvalidateRect(hBtnLaunch, NULL, FALSE);
         }
@@ -876,6 +964,7 @@ DWORD WINAPI ThreadRunBat(LPVOID lpParam) {
 
     char* cmdLine = (char*)calloc(MAX_PATH + 4096, 1);
     snprintf(cmdLine, MAX_PATH + 4096, "\"%s\" %s", cliPath, p->args);
+    SetEnvironmentVariableA("PYTHONUNBUFFERED", "1");
 
     if (CreateProcessA(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, exeDir, &si, &pi)) {
         hActiveProcess = pi.hProcess;
@@ -997,27 +1086,69 @@ LRESULT CALLBACK CustomAlertProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPa
             HDC hdc = (HDC)wParam;
             RECT rc;
             GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+
+            POINT ptMouse;
+            GetCursorPos(&ptMouse);
+            ScreenToClient(hwnd, &ptMouse);
+
+            HDC memDC = CreateCompatibleDC(hdc);
+            HBITMAP frameBmp = CreateCompatibleBitmap(hdc, w, h);
+            HGDIOBJ oldFrame = SelectObject(memDC, frameBmp);
 
             COLORREF cTop = GetGradTopColor();
             COLORREF cBot = GetGradBottomColor();
-
-            TRIVERTEX vertex[2];
-            vertex[0].x = 0; vertex[0].y = 0;
-            vertex[0].Red = GetRValue(cTop) << 8; vertex[0].Green = GetGValue(cTop) << 8; vertex[0].Blue = GetBValue(cTop) << 8; vertex[0].Alpha = 0;
-            vertex[1].x = rc.right; vertex[1].y = rc.bottom;
-            vertex[1].Red = GetRValue(cBot) << 8; vertex[1].Green = GetGValue(cBot) << 8; vertex[1].Blue = GetBValue(cBot) << 8; vertex[1].Alpha = 0;
-
+            TRIVERTEX vertex[2] = {
+                { 0, 0, (COLOR16)(GetRValue(cTop) << 8), (COLOR16)(GetGValue(cTop) << 8), (COLOR16)(GetBValue(cTop) << 8), 0 },
+                { w, h, (COLOR16)(GetRValue(cBot) << 8), (COLOR16)(GetGValue(cBot) << 8), (COLOR16)(GetBValue(cBot) << 8), 0 }
+            };
             GRADIENT_RECT gRect = { 0, 1 };
-            GradientFill(hdc, vertex, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
+            GradientFill(memDC, vertex, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
 
-            HPEN pen = CreatePen(PS_SOLID, 1, GetBorderColor());
-            HBRUSH nullBr = (HBRUSH)GetStockObject(NULL_BRUSH);
-            HGDIOBJ oldP = SelectObject(hdc, pen);
-            HGDIOBJ oldB = SelectObject(hdc, nullBr);
-            RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 20, 20);
-            SelectObject(hdc, oldP);
-            SelectObject(hdc, oldB);
-            DeleteObject(pen);
+            float waveTime = bgDotPhase * 0.01745329f;
+            float effectRadius = 145.0f;
+
+            SelectObject(memDC, GetStockObject(NULL_PEN));
+            for (int gx = 16; gx < w; gx += 22) {
+                for (int gy = 16; gy < h; gy += 22) {
+                    float dx = (float)(gx - ptMouse.x);
+                    float dy = (float)(gy - ptMouse.y);
+                    float dist = sqrtf(dx * dx + dy * dy);
+
+                    float prox = 0.0f;
+                    if (dist < effectRadius) {
+                        float norm = 1.0f - (dist / effectRadius);
+                        prox = norm * norm * (3.0f - 2.0f * norm);
+                    }
+
+                    float ambient = (sinf(waveTime + gx * 0.03f + gy * 0.03f) + 1.0f) * 0.5f;
+                    float intensity = prox + ambient * 0.18f * (1.0f - prox);
+                    if (intensity > 1.0f) intensity = 1.0f;
+
+                    int rDot = (prox > 0.65f) ? 3 : ((prox > 0.25f) ? 2 : 1);
+
+                    COLORREF dotCol;
+                    if (isDarkTheme) {
+                        int lum = 44 + (int)(intensity * 155.0f);
+                        dotCol = RGB(lum, lum + 5, lum + 18);
+                    } else {
+                        int lum = 205 - (int)(intensity * 185.0f);
+                        dotCol = RGB(lum, lum, lum);
+                    }
+
+                    HBRUSH hDotBr = CreateSolidBrush(dotCol);
+                    HGDIOBJ oldB = SelectObject(memDC, hDotBr);
+                    Ellipse(memDC, gx - rDot, gy - rDot, gx + rDot + 1, gy + rDot + 1);
+                    SelectObject(memDC, oldB);
+                    DeleteObject(hDotBr);
+                }
+            }
+
+            BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+            SelectObject(memDC, oldFrame);
+            DeleteObject(frameBmp);
+            DeleteDC(memDC);
             return 1;
         }
 
@@ -1289,6 +1420,365 @@ void DrawIntroAnimation(HDC hdc, RECT rc) {
     DrawTextA(hdc, "PortableMC", -1, &rcTxt, DT_CENTER | DT_SINGLELINE);
 }
 
+void DrawFuturisticListItem(LPDRAWITEMSTRUCT dis, BOOL isVersionList) {
+    if (dis->itemID == (UINT)-1) return;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+
+    HBRUSH hBg = CreateSolidBrush(GetCardBgColor());
+    FillRect(hdc, &rc, hBg);
+    DeleteObject(hBg);
+
+    BOOL isSelected = (dis->itemState & ODS_SELECTED);
+    if (isSelected) {
+        COLORREF pillCol = isDarkTheme ? RGB(56, 62, 74) : RGB(224, 232, 245);
+        COLORREF rimCol  = isDarkTheme ? RGB(56, 189, 248) : RGB(0, 122, 255);
+        HBRUSH hPill = CreateSolidBrush(pillCol);
+        HPEN hPen = CreatePen(PS_SOLID, 1, rimCol);
+        HGDIOBJ oldB = SelectObject(hdc, hPill);
+        HGDIOBJ oldP = SelectObject(hdc, hPen);
+        RoundRect(hdc, rc.left + 3, rc.top + 1, rc.right - 3, rc.bottom - 1, 8, 8);
+        SelectObject(hdc, oldB);
+        SelectObject(hdc, oldP);
+        DeleteObject(hPill);
+        DeleteObject(hPen);
+    }
+
+    char text[128] = { 0 };
+    SendMessageA(dis->hwndItem, LB_GETTEXT, dis->itemID, (LPARAM)text);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, isSelected ? (isDarkTheme ? RGB(255, 255, 255) : RGB(0, 102, 220)) : GetTextColorCustom());
+    SelectObject(hdc, hFontMain);
+
+    RECT rcText = { rc.left + 10, rc.top, rc.right - 10, rc.bottom };
+    DrawTextA(hdc, text, -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+typedef struct {
+    char chosen[64];
+    BOOL picked;
+    BOOL done;
+    HWND hList;
+} VerPickerData;
+
+LRESULT CALLBACK VerPickerProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    VerPickerData* data = (VerPickerData*)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+
+    switch (uMsg) {
+        case WM_CREATE: {
+            CREATESTRUCTA* cs = (CREATESTRUCTA*)lParam;
+            data = (VerPickerData*)cs->lpCreateParams;
+            SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HRGN hRgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 12, 12);
+            SetWindowRgn(hwnd, hRgn, TRUE);
+
+            data->hList = CreateWindowA("LISTBOX", "",
+                WS_VISIBLE | WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+                4, 4, rc.right - 8, rc.bottom - 8, hwnd, (HMENU)10, NULL, NULL);
+            SendMessage(data->hList, WM_SETFONT, (WPARAM)hFontMain, TRUE);
+
+            typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+            HMODULE hUx = LoadLibraryA("uxtheme.dll");
+            if (hUx) {
+                PFN_SetWindowTheme pSetTheme = (PFN_SetWindowTheme)GetProcAddress(hUx, "SetWindowTheme");
+                if (pSetTheme) pSetTheme(data->hList, isDarkTheme ? L"DarkMode_Explorer" : L"Explorer", NULL);
+                FreeLibrary(hUx);
+            }
+
+            for (int i = 0; i < activeVersionCount; i++) {
+                SendMessageA(data->hList, LB_ADDSTRING, 0, (LPARAM)activeVersions[i]);
+                if (strcmp(activeVersions[i], selectedVersion) == 0) {
+                    SendMessageA(data->hList, LB_SETCURSEL, i, 0);
+                }
+            }
+            SetFocus(data->hList);
+            return 0;
+        }
+
+        case WM_ERASEBKGND: {
+            HDC hdc = (HDC)wParam;
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH br = CreateSolidBrush(GetCardBgColor());
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+
+            HPEN pen = CreatePen(PS_SOLID, 1, GetBorderColor());
+            HBRUSH nullBr = (HBRUSH)GetStockObject(NULL_BRUSH);
+            HGDIOBJ oldP = SelectObject(hdc, pen);
+            HGDIOBJ oldB = SelectObject(hdc, nullBr);
+            RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 12, 12);
+            SelectObject(hdc, oldP); SelectObject(hdc, oldB); DeleteObject(pen);
+            return 1;
+        }
+
+        case WM_CTLCOLORLISTBOX: {
+            HDC hdc = (HDC)wParam;
+            SetTextColor(hdc, GetTextColorCustom());
+            SetBkColor(hdc, GetCardBgColor());
+            return (LRESULT)hBrushInput;
+        }
+
+        case WM_MEASUREITEM: {
+            LPMEASUREITEMSTRUCT mis = (LPMEASUREITEMSTRUCT)lParam;
+            mis->itemHeight = 26;
+            return TRUE;
+        }
+
+        case WM_DRAWITEM: {
+            DrawFuturisticListItem((LPDRAWITEMSTRUCT)lParam, TRUE);
+            return TRUE;
+        }
+
+        case WM_COMMAND: {
+            if (LOWORD(wParam) == 10 && HIWORD(wParam) == LBN_SELCHANGE && data) {
+                int sel = (int)SendMessageA(data->hList, LB_GETCURSEL, 0, 0);
+                if (sel != LB_ERR) {
+                    SendMessageA(data->hList, LB_GETTEXT, sel, (LPARAM)data->chosen);
+                    data->picked = TRUE;
+                    data->done = TRUE;
+                    DestroyWindow(hwnd);
+                }
+            }
+            return 0;
+        }
+
+        case WM_ACTIVATE: {
+            if (LOWORD(wParam) == WA_INACTIVE && data && !data->done) {
+                data->done = TRUE;
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcA(hwnd, uMsg, wParam, lParam);
+}
+
+void ShowVersionPicker(HWND parent) {
+    static BOOL reg = FALSE;
+    if (!reg) {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = VerPickerProc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = "PortableMCVerPicker";
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        RegisterClassA(&wc);
+        reg = TRUE;
+    }
+
+    VerPickerData vData = { {0}, FALSE, FALSE, NULL };
+    RECT rcBtn;
+    GetWindowRect(hBtnVersion, &rcBtn);
+
+    int w = rcBtn.right - rcBtn.left;
+    int h = 240;
+
+    HWND hPop = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, "PortableMCVerPicker", "",
+        WS_POPUP | WS_VISIBLE, rcBtn.left, rcBtn.bottom + 2, w, h,
+        parent, NULL, GetModuleHandleA(NULL), &vData);
+    SetLayeredWindowAttributes(hPop, 0, 238, LWA_ALPHA);
+
+    MSG msg;
+    while (!vData.done && GetMessage(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            vData.done = TRUE;
+            DestroyWindow(GetParent(msg.hwnd));
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+
+    if (vData.picked) {
+        strcpy(selectedVersion, vData.chosen);
+        SetWindowTextA(hBtnVersion, selectedVersion);
+        InvalidateRect(hBtnVersion, NULL, FALSE);
+    }
+}
+
+typedef struct {
+    const char** items;
+    int count;
+    int selectedIdx;
+    int resultIdx;
+    BOOL done;
+    HWND hList;
+} SimplePickerData;
+
+LRESULT CALLBACK SimplePickerProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    SimplePickerData* data = (SimplePickerData*)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+
+    switch (uMsg) {
+        case WM_CREATE: {
+            CREATESTRUCTA* cs = (CREATESTRUCTA*)lParam;
+            data = (SimplePickerData*)cs->lpCreateParams;
+            SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HRGN hRgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 12, 12);
+            SetWindowRgn(hwnd, hRgn, TRUE);
+
+            data->hList = CreateWindowA("LISTBOX", "",
+                WS_VISIBLE | WS_CHILD | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+                6, 6, rc.right - 12, rc.bottom - 12, hwnd, (HMENU)11, NULL, NULL);
+            SendMessage(data->hList, WM_SETFONT, (WPARAM)hFontMain, TRUE);
+
+            for (int i = 0; i < data->count; i++) {
+                SendMessageA(data->hList, LB_ADDSTRING, 0, (LPARAM)data->items[i]);
+            }
+            if (data->selectedIdx >= 0 && data->selectedIdx < data->count) {
+                SendMessageA(data->hList, LB_SETCURSEL, data->selectedIdx, 0);
+            }
+            SetFocus(data->hList);
+            return 0;
+        }
+
+        case WM_ERASEBKGND: {
+            HDC hdc = (HDC)wParam;
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH br = CreateSolidBrush(GetCardBgColor());
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+
+            HPEN pen = CreatePen(PS_SOLID, 1, GetBorderColor());
+            HBRUSH nullBr = (HBRUSH)GetStockObject(NULL_BRUSH);
+            HGDIOBJ oldP = SelectObject(hdc, pen);
+            HGDIOBJ oldB = SelectObject(hdc, nullBr);
+            RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 12, 12);
+            SelectObject(hdc, oldP); SelectObject(hdc, oldB); DeleteObject(pen);
+            return 1;
+        }
+
+        case WM_CTLCOLORLISTBOX: {
+            HDC hdc = (HDC)wParam;
+            SetTextColor(hdc, GetTextColorCustom());
+            SetBkColor(hdc, GetCardBgColor());
+            return (LRESULT)hBrushInput;
+        }
+
+        case WM_MEASUREITEM: {
+            LPMEASUREITEMSTRUCT mis = (LPMEASUREITEMSTRUCT)lParam;
+            mis->itemHeight = 26;
+            return TRUE;
+        }
+
+        case WM_DRAWITEM: {
+            DrawFuturisticListItem((LPDRAWITEMSTRUCT)lParam, FALSE);
+            return TRUE;
+        }
+
+        case WM_COMMAND: {
+            if (LOWORD(wParam) == 11 && HIWORD(wParam) == LBN_SELCHANGE && data) {
+                int sel = (int)SendMessageA(data->hList, LB_GETCURSEL, 0, 0);
+                if (sel != LB_ERR) {
+                    data->resultIdx = sel;
+                    data->done = TRUE;
+                    DestroyWindow(hwnd);
+                }
+            }
+            return 0;
+        }
+
+        case WM_ACTIVATE: {
+            if (LOWORD(wParam) == WA_INACTIVE && data && !data->done) {
+                data->done = TRUE;
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcA(hwnd, uMsg, wParam, lParam);
+}
+
+int ShowSimplePicker(HWND parent, HWND hAnchorBtn, const char** items, int count, int currentIdx) {
+    static BOOL reg = FALSE;
+    if (!reg) {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = SimplePickerProc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = "PortableMCSimplePicker";
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        RegisterClassA(&wc);
+        reg = TRUE;
+    }
+
+    SimplePickerData pData = { items, count, currentIdx, -1, FALSE, NULL };
+    RECT rcBtn;
+    GetWindowRect(hAnchorBtn, &rcBtn);
+
+    int w = rcBtn.right - rcBtn.left;
+    int h = count * 26 + 12;
+
+    HWND hPop = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, "PortableMCSimplePicker", "",
+        WS_POPUP | WS_VISIBLE, rcBtn.left, rcBtn.bottom + 2, w, h,
+        parent, NULL, GetModuleHandleA(NULL), &pData);
+    SetLayeredWindowAttributes(hPop, 0, 238, LWA_ALPHA);
+
+    MSG msg;
+    while (!pData.done && GetMessage(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            pData.done = TRUE;
+            DestroyWindow(GetParent(msg.hwnd));
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+    return pData.resultIdx;
+}
+
+BOOL CALLBACK CollectCtrlsProc(HWND hChild, LPARAM lParam) {
+    if (seqCtrlCount < 32 && IsWindowVisible(hChild)) {
+        seqCtrls[seqCtrlCount++] = hChild;
+        ShowWindow(hChild, SW_HIDE);
+    }
+    return TRUE;
+}
+
+typedef struct {
+    float x, y, vx, vy, phase, speed;
+    int maxR;
+} BgParticle;
+
+BgParticle bgParticles[85];
+BOOL bgParticlesInit = FALSE;
+float smoothMouseX = 260.0f, smoothMouseY = 240.0f;
+
+// 24 livelli di grandezza e sfumatura sub-pixel per ogni pallino (zero GDI overhead)
+#define DOT_LEVELS 24
+#define DOT_SPRITE_SIZE 9 // 9x9 pixel centrati su (4,4)
+unsigned char dotAlphaLut[DOT_LEVELS][DOT_SPRITE_SIZE][DOT_SPRITE_SIZE];
+BOOL dotLutInit = FALSE;
+
+void InitDotSprites() {
+    if (dotLutInit) return;
+    for (int lvl = 0; lvl < DOT_LEVELS; lvl++) {
+        float t = (float)lvl / (float)(DOT_LEVELS - 1); // 0.0 -> 1.0 (24 passi fluidi)
+        float radius = 0.85f + t * 2.65f;               // Da 0.85px a 3.50px con 24 step reali!
+        float maxAlpha = 0.35f + t * 0.65f;             // Da 35% a 100% intensità
+
+        for (int y = 0; y < DOT_SPRITE_SIZE; y++) {
+            for (int x = 0; x < DOT_SPRITE_SIZE; x++) {
+                float dx = (float)(x - 4);
+                float dy = (float)(y - 4);
+                float d = sqrtf(dx * dx + dy * dy);
+                float cov = radius + 0.65f - d;
+                if (cov < 0.0f) cov = 0.0f;
+                if (cov > 1.0f) cov = 1.0f;
+                dotAlphaLut[lvl][y][x] = (unsigned char)(cov * maxAlpha * 255.0f);
+            }
+        }
+    }
+    dotLutInit = TRUE;
+}
+float ambTime = 0.0f;
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
         case WM_CREATE: {
@@ -1376,26 +1866,29 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
           btnCape = CreateWindowA("BUTTON", "+ Cape",
               WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 439, 182, 51, 26, hwnd, (HMENU)ID_BTN_IMPORT_CAPE, NULL, NULL);
           SendMessage(btnCape, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          btnMod = CreateWindowA("BUTTON", "+ Mod",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 25, 220, 56, 26, hwnd, (HMENU)ID_BTN_IMPORT_MOD, NULL, NULL);
+          SendMessage(btnMod, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
-	  btnMod = CreateWindowA("BUTTON", "+ Mod",
-      	      WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 25, 220, 62, 26, hwnd, (HMENU)ID_BTN_IMPORT_MOD, NULL, NULL);
-	  SendMessage(btnMod, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          btnWorld = CreateWindowA("BUTTON", "+ World",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 85, 220, 64, 26, hwnd, (HMENU)ID_BTN_IMPORT_WORLD, NULL, NULL);
+          SendMessage(btnWorld, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
-	  btnSearchMods = CreateWindowA("BUTTON", "Search Mods",
-   	      WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 92, 220, 96, 26, hwnd, (HMENU)ID_BTN_SEARCH_MODS, NULL, NULL);
-	  SendMessage(btnSearchMods, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          btnSearchMods = CreateWindowA("BUTTON", "Search Mods",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 153, 220, 90, 26, hwnd, (HMENU)ID_BTN_SEARCH_MODS, NULL, NULL);
+          SendMessage(btnSearchMods, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
-	  btnBoostFps = CreateWindowA("BUTTON", "Boost FPS",
-	      WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 193, 220, 82, 26, hwnd, (HMENU)ID_BTN_BOOST_FPS, NULL, NULL);
-	  SendMessage(btnBoostFps, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          btnBoostFps = CreateWindowA("BUTTON", "Boost FPS",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 247, 220, 76, 26, hwnd, (HMENU)ID_BTN_BOOST_FPS, NULL, NULL);
+          SendMessage(btnBoostFps, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
-	  hBtnIsolated = CreateWindowA("BUTTON", "Isolated",
- 	      WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 280, 220, 68, 26, hwnd, (HMENU)ID_BTN_ISOLATED, NULL, NULL);
-	  SendMessage(hBtnIsolated, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          hBtnIsolated = CreateWindowA("BUTTON", "Isolated",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 327, 220, 64, 26, hwnd, (HMENU)ID_BTN_ISOLATED, NULL, NULL);
+          SendMessage(hBtnIsolated, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
-	  hBtnAutoClose = CreateWindowA("BUTTON", "Auto-Close",
-  	      WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 353, 220, 137, 26, hwnd, (HMENU)ID_BTN_AUTOCLOSE, NULL, NULL);
-	  SendMessage(hBtnAutoClose, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
+          hBtnAutoClose = CreateWindowA("BUTTON", "Auto-Close",
+              WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, 395, 220, 95, 26, hwnd, (HMENU)ID_BTN_AUTOCLOSE, NULL, NULL);
+          SendMessage(hBtnAutoClose, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
 
           hEditLog = CreateWindowA("EDIT", "Ready.\r\n",
               WS_VISIBLE | WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
@@ -1412,6 +1905,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             SetWindowLongPtrA(btnBoostFps, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
             SetWindowLongPtrA(hBtnIsolated, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
             SetWindowLongPtrA(hBtnAutoClose, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
+            SetWindowLongPtrA(btnWorld, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
 	    LoadConfigWin();
             SetWindowLongPtrA(hBtnLogin, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
             SetWindowLongPtrA(btnMod, GWLP_WNDPROC, (LONG_PTR)RoundedCtrlProc);
@@ -1432,6 +1926,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             UpdateThemeBrushes(hwnd);
             EnumChildWindows(hwnd, SetChildVisibleProc, SW_HIDE);
             SetTimer(hwnd, IDT_INTRO_ANIM, 33, NULL);
+            SetTimer(hwnd, IDT_BG_DOTS, 12, NULL);
             break;
         }
 
@@ -1443,9 +1938,36 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     showIntro = FALSE;
                     EnumChildWindows(hwnd, SetChildVisibleProc, SW_SHOW);
                     UpdateAuthUI();
+                    UpdateThemeBrushes(hwnd);
+
+                    seqCtrlCount = 0;
+                    seqIndex = 0;
+                    EnumChildWindows(hwnd, CollectCtrlsProc, 0);
                     InvalidateRect(hwnd, NULL, TRUE);
+                    SetTimer(hwnd, IDT_UI_ENTRANCE, 65, NULL); // Un elemento ogni 65ms (~0.06s)
                 } else {
                     InvalidateRect(hwnd, NULL, FALSE);
+                }
+            } else if (wParam == IDT_UI_ENTRANCE) {
+                if (seqIndex < seqCtrlCount) {
+                    HWND hTarget = seqCtrls[seqIndex++];
+                    ShowWindow(hTarget, SW_SHOW);
+
+                    char cls[32] = {0};
+                    GetClassNameA(hTarget, cls, sizeof(cls));
+                    if (_stricmp(cls, "BUTTON") == 0) {
+                        hSeqGlowBtn = hTarget;
+                        hoverGlowPos = 0;
+                        SetTimer(hTarget, IDT_HOVER_GLOW, 2, NULL); // Fascio luminoso per ~0.25s
+                    }
+                    InvalidateRect(hTarget, NULL, TRUE);
+                } else {
+                    KillTimer(hwnd, IDT_UI_ENTRANCE);
+                }
+            } else if (wParam == IDT_BG_DOTS) {
+                if (!showIntro) {
+                    ambTime += 0.032f;
+                    RedrawWindow(hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_NOCHILDREN);
                 }
             }
             break;
@@ -1497,8 +2019,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         case WM_DRAWITEM: {
             LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
             if (dis->CtlType == ODT_BUTTON) {
-                HDC hdc = dis->hDC;
+                HDC realDC = dis->hDC;
                 RECT rc = dis->rcItem;
+                int w = rc.right - rc.left;
+                int h = rc.bottom - rc.top;
+
+                HDC hdc = CreateCompatibleDC(realDC);
+                HBITMAP memBmp = CreateCompatibleBitmap(realDC, w, h);
+                HGDIOBJ oldBmp = SelectObject(hdc, memBmp);
 
                 POINT pt = { 0, 0 };
                 MapWindowPoints(dis->hwndItem, hwnd, &pt, 1);
@@ -1510,12 +2038,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 BOOL isPrimary = (id == ID_BTN_LAUNCH);
                 BOOL isDropdown = (id == ID_COMBO_THEME || id == ID_COMBO_AUTH || id == ID_COMBO_LOADER || id == ID_COMBO_VERSION);
                 BOOL isToggleActive = (id == ID_BTN_TOGGLE_SNAP && showSnapshots) ||
-                      (id == ID_BTN_TOGGLE_BETA && showBetas) ||
-                      (id == ID_BTN_ISOLATED && isIsolated) ||
-                      (id == ID_BTN_AUTOCLOSE && isAutoClose);
+                                      (id == ID_BTN_TOGGLE_BETA && showBetas) ||
+                                      (id == ID_BTN_ISOLATED && isIsolated) ||
+                                      (id == ID_BTN_AUTOCLOSE && isAutoClose);
                 BOOL isDisabled = (dis->itemState & ODS_DISABLED);
                 BOOL isPressed = (dis->itemState & ODS_SELECTED);
                 BOOL isHovered = (dis->hwndItem == hHoveredBtn);
+                BOOL hasGlow = (isHovered || dis->hwndItem == hSeqGlowBtn) && !isDisabled;
 
                 int radius = isPrimary ? 20 : 13;
 
@@ -1523,7 +2052,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     COLORREF grayTrack = isDarkTheme ? RGB(72, 72, 76) : RGB(195, 198, 205);
                     COLORREF appleGreen = RGB(52, 199, 89);
 
-                    HRGN hRgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius, radius);
+                    HRGN hRgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius);
                     SelectClipRgn(hdc, hRgn);
 
                     HBRUSH hBrushGray = CreateSolidBrush(grayTrack);
@@ -1531,10 +2060,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     DeleteObject(hBrushGray);
 
                     if (isDownloading) {
-                        int fillWidth = ((rc.right - rc.left) * downloadPercent) / 100;
+                        int fillWidth = (w * downloadPercent) / 100;
                         if (fillWidth > 0) {
-                            RECT rcFill = rc;
-                            rcFill.right = rc.left + fillWidth;
+                            RECT rcFill = { 0, 0, fillWidth, h };
                             HBRUSH hBrushGreen = CreateSolidBrush(appleGreen);
                             FillRect(hdc, &rcFill, hBrushGreen);
                             DeleteObject(hBrushGreen);
@@ -1553,12 +2081,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
                     SetBkMode(hdc, TRANSPARENT);
                     SetTextColor(hdc, RGB(255, 255, 255));
+                    SelectObject(hdc, hFontBtn);
                     DrawTextA(hdc, progText, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    BitBlt(realDC, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+                    SelectObject(hdc, oldBmp);
+                    DeleteObject(memBmp);
+                    DeleteDC(hdc);
                     return TRUE;
                 }
 
                 COLORREF bgBtn, fgText, borderCol;
-
                 if (isPrimary || isToggleActive) {
                     if (isDisabled) bgBtn = GetSubTextColor();
                     else if (isPressed || isHovered) bgBtn = GetAccentHoverColor();
@@ -1577,12 +2110,46 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                     borderCol = bgBtn;
                 }
 
+                if (hasGlow) {
+                    int tx = isHovered ? hoverMouseX : (w / 2) + (int)(cosf(hoverGlowPos * 0.017453f) * (w / 2));
+                    int ty = isHovered ? hoverMouseY : (h / 2) + (int)(sinf(hoverGlowPos * 0.017453f) * (h / 2));
+                    int bx = (tx < 3) ? 3 : ((tx > w - 3) ? w - 3 : tx);
+                    int by = (ty < 3) ? 3 : ((ty > h - 3) ? h - 3 : ty);
+
+                    COLORREF colHot = (isPrimary || isToggleActive) ? RGB(220, 245, 255) : RGB(210, 255, 250);
+
+                    HRGN hOuterRgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius + 4, radius + 4);
+                    SelectClipRgn(hdc, hOuterRgn);
+
+                    float glowRadius = (float)(h + 36);
+                    for (int s = 0; s < 24; s++) {
+                        float a1 = 0.261799f * s;
+                        float a2 = 0.261799f * (s + 1);
+                        float mix = (sinf(a1) + 1.0f) * 0.5f;
+
+                        COLORREF edgeC = (isPrimary || isToggleActive)
+                            ? RGB((int)(56 + 112 * mix), (int)(189 - 104 * mix), 248)
+                            : RGB((int)(52 * mix), (int)(160 + 75 * mix), (int)(255 - 125 * mix));
+
+                        TRIVERTEX tv[3] = {
+                            { bx, by, (COLOR16)(GetRValue(colHot) << 8), (COLOR16)(GetGValue(colHot) << 8), (COLOR16)(GetBValue(colHot) << 8), 0 },
+                            { bx + (int)(cosf(a1) * glowRadius), by + (int)(sinf(a1) * glowRadius), (COLOR16)(GetRValue(edgeC) << 8), (COLOR16)(GetGValue(edgeC) << 8), (COLOR16)(GetBValue(edgeC) << 8), 0 },
+                            { bx + (int)(cosf(a2) * glowRadius), by + (int)(sinf(a2) * glowRadius), (COLOR16)(GetRValue(edgeC) << 8), (COLOR16)(GetGValue(edgeC) << 8), (COLOR16)(GetBValue(edgeC) << 8), 0 }
+                        };
+                        GRADIENT_TRIANGLE gt = { 0, 1, 2 };
+                        GradientFill(hdc, tv, 3, &gt, 1, GRADIENT_FILL_TRIANGLE);
+                    }
+                    SelectClipRgn(hdc, NULL);
+                    DeleteObject(hOuterRgn);
+                }
+
+                int inset = hasGlow ? 3 : 0;
                 HBRUSH hBrushBtn = CreateSolidBrush(bgBtn);
-                HPEN hPenBtn = CreatePen(PS_SOLID, 1, borderCol);
+                HPEN hPenBtn = CreatePen(PS_SOLID, 1, hasGlow ? bgBtn : borderCol);
                 HGDIOBJ oldBrush = SelectObject(hdc, hBrushBtn);
                 HGDIOBJ oldPen = SelectObject(hdc, hPenBtn);
 
-                RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+                RoundRect(hdc, inset, inset, w - inset, h - inset, radius, radius);
 
                 SelectObject(hdc, oldBrush);
                 SelectObject(hdc, oldPen);
@@ -1593,17 +2160,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 GetWindowTextA(dis->hwndItem, text, sizeof(text));
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, fgText);
+                SelectObject(hdc, (id == ID_BTN_LAUNCH || id == ID_BTN_LOGIN) ? hFontBtn : (isDropdown ? hFontMain : hFontSmall));
 
                 if (isDropdown) {
-                    RECT rcText = rc;
-                    rcText.left += 10;
-                    rcText.right -= 22;
+                    RECT rcText = { 10, 0, w - 22, h };
                     DrawTextA(hdc, text, -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                    DrawDownArrow(hdc, rc.right - 13, (rc.top + rc.bottom) / 2, GetArrowColor());
+                    DrawDownArrow(hdc, w - 13, h / 2, GetArrowColor());
                 } else {
-                    DrawTextA(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    RECT rcText = { 0, 0, w, h };
+                    DrawTextA(hdc, text, -1, &rcText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
 
+                BitBlt(realDC, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+                SelectObject(hdc, oldBmp);
+                DeleteObject(memBmp);
+                DeleteDC(hdc);
                 return TRUE;
             }
             break;
@@ -1613,27 +2184,112 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             HDC hdc = (HDC)wParam;
             RECT rc;
             GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+            if (w <= 0 || h <= 0) return 1;
 
+            InitDotSprites();
+
+            BITMAPINFO bmi = { 0 };
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // Top-down
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            unsigned int* pixels = NULL;
+            HDC memDC = CreateCompatibleDC(hdc);
+            HBITMAP frameBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void**)&pixels, NULL, 0);
+            if (!frameBmp || !pixels) {
+                if (frameBmp) DeleteObject(frameBmp);
+                DeleteDC(memDC);
+                return 1;
+            }
+            HGDIOBJ oldFrame = SelectObject(memDC, frameBmp);
+
+            // 1. Gradiente di base direttamente in RAM
             COLORREF cTop = GetGradTopColor();
             COLORREF cBot = GetGradBottomColor();
+            int r1 = GetRValue(cTop), g1 = GetGValue(cTop), b1 = GetBValue(cTop);
+            int r2 = GetRValue(cBot), g2 = GetGValue(cBot), b2 = GetBValue(cBot);
 
-            TRIVERTEX vertex[2];
-            vertex[0].x     = 0;
-            vertex[0].y     = 0;
-            vertex[0].Red   = GetRValue(cTop) << 8;
-            vertex[0].Green = GetGValue(cTop) << 8;
-            vertex[0].Blue  = GetBValue(cTop) << 8;
-            vertex[0].Alpha = 0x0000;
+            for (int y = 0; y < h; y++) {
+                int r = r1 + ((r2 - r1) * y) / h;
+                int g = g1 + ((g2 - g1) * y) / h;
+                int b = b1 + ((b2 - b1) * y) / h;
+                unsigned int rowCol = (r << 16) | (g << 8) | b;
+                unsigned int* rowPtr = pixels + y * w;
+                for (int x = 0; x < w; x++) rowPtr[x] = rowCol;
+            }
 
-            vertex[1].x     = rc.right;
-            vertex[1].y     = rc.bottom;
-            vertex[1].Red   = GetRValue(cBot) << 8;
-            vertex[1].Green = GetGValue(cBot) << 8;
-            vertex[1].Blue  = GetBValue(cBot) << 8;
-            vertex[1].Alpha = 0x0000;
+            // 2. Griglia di pallini con 24 livelli sub-pixel (zero lag, 500+ FPS)
 
-            GRADIENT_RECT gRect = { 0, 1 };
-            GradientFill(hdc, vertex, 2, &gRect, 1, GRADIENT_FILL_RECT_V);
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float cosA = cosf(ambTime * 0.65f);
+            float sinA = sinf(ambTime * 0.65f);
+            float morph = (sinf(ambTime * 0.25f) + 1.0f) * 0.5f;
+
+            for (int gx = 14; gx < w - 5; gx += 20) {
+                for (int gy = 14; gy < h - 5; gy += 20) {
+                    float nx = ((float)gx - cx) / 190.0f;
+                    float ny = ((float)gy - cy) / 190.0f;
+
+                    float rx = nx * cosA - ny * sinA;
+                    float ry = nx * sinA + ny * cosA;
+                    float dist3D = sqrtf(rx * rx + ry * ry);
+
+                    float ring = 1.0f - fabsf(dist3D - (0.55f + 0.2f * sinf(ambTime * 0.9f))) * 2.6f;
+                    if (ring < 0.0f) ring = 0.0f;
+
+                    float wave3D = (sinf(rx * 4.2f + ambTime * 1.4f) * cosf(ry * 4.2f - ambTime * 1.1f) + 1.0f) * 0.5f;
+
+                    float strength = ring * (1.0f - morph) + wave3D * morph;
+                    if (strength < 0.0f) strength = 0.0f;
+                    if (strength > 1.0f) strength = 1.0f;
+
+                    int dotR, dotG, dotB;
+                    if (isDarkTheme) {
+                        dotR = 110 + (int)(strength * 135.0f);
+                        dotG = 160 + (int)(strength * 90.0f);
+                        dotB = 255;
+                    } else {
+                        dotR = 95 - (int)(strength * 85.0f);
+                        dotG = 110 - (int)(strength * 95.0f);
+                        dotB = 145 - (int)(strength * 115.0f);
+                    }
+
+                    int lvl = (int)(strength * (DOT_LEVELS - 1) + 0.5f);
+
+                    for (int sy = 0; sy < DOT_SPRITE_SIZE; sy++) {
+                        int py = gy + sy - 4;
+                        if (py < 0 || py >= h) continue;
+                        unsigned int* rowPtr = pixels + py * w;
+                        for (int sx = 0; sx < DOT_SPRITE_SIZE; sx++) {
+                            unsigned char a = dotAlphaLut[lvl][sy][sx];
+                            if (a == 0) continue;
+                            int px = gx + sx - 4;
+                            if (px < 0 || px >= w) continue;
+
+                            unsigned int bg = rowPtr[px];
+                            int br = (bg >> 16) & 0xFF;
+                            int bgC = (bg >> 8) & 0xFF;
+                            int bb = bg & 0xFF;
+
+                            int nr = br + (((dotR - br) * a) >> 8);
+                            int ng = bgC + (((dotG - bgC) * a) >> 8);
+                            int nb = bb + (((dotB - bb) * a) >> 8);
+                            rowPtr[px] = (nr << 16) | (ng << 8) | nb;
+                        }
+                    }
+                }
+            }
+
+            BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+            SelectObject(memDC, oldFrame);
+            DeleteObject(frameBmp);
+            DeleteDC(memDC);
             return 1;
         }
 
@@ -1645,6 +2301,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 SetBkColor(hdc, GetCardBgColor());
                 return (LRESULT)hBrushInput;
             }
+            POINT pt = { 0, 0 };
+            MapWindowPoints(hCtrl, hwnd, &pt, 1);
+            SetViewportOrgEx(hdc, -pt.x, -pt.y, NULL);
+            SendMessage(hwnd, WM_ERASEBKGND, (WPARAM)hdc, 0);
+            SetViewportOrgEx(hdc, 0, 0, NULL);
+
             SetTextColor(hdc, (hCtrl == hTitle) ? GetTextColorCustom() : GetSubTextColor());
             SetBkMode(hdc, TRANSPARENT);
             return (LRESULT)GetStockObject(NULL_BRUSH);
@@ -1712,8 +2374,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 InvalidateRect(hBtnVersion, NULL, FALSE);
             }
             else if (wmId == ID_COMBO_THEME) {
-                const char* themes[] = { "Light Theme", "Dark Theme" };
-                ShowPopupDropdown(hwnd, hBtnTheme, themes, 2, ID_MENU_BASE);
+                const char* themes[2] = { "Light Theme", "Dark Theme" };
+                int sel = ShowSimplePicker(hwnd, hBtnTheme, themes, 2, isDarkTheme ? 1 : 0);
+                if (sel == 0 || sel == 1) {
+                    isDarkTheme = (sel == 1);
+                    SetWindowTextA(hBtnTheme, themes[sel]);
+                    UpdateThemeBrushes(hwnd);
+                }
             }
             else if (wmId == ID_BTN_IMPORT_SKIN) {
                 ImportSkinOrCape(hwnd, FALSE);
@@ -1735,25 +2402,26 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 isAutoClose = !isAutoClose;
                 InvalidateRect(hBtnAutoClose, NULL, FALSE);
             }
-
             else if (wmId == ID_COMBO_AUTH) {
-                const char* auths[] = { "Username", "Microsoft" };
-                ShowPopupDropdown(hwnd, hBtnAuth, auths, 2, ID_MENU_BASE + 10);
+                const char* auths[2] = { "Username", "Microsoft" };
+                int sel = ShowSimplePicker(hwnd, hBtnAuth, auths, 2, authMode);
+                if (sel == 0 || sel == 1) {
+                    authMode = sel;
+                    SetWindowTextA(hBtnAuth, auths[sel]);
+                    UpdateAuthUI();
+                }
             }
             else if (wmId == ID_COMBO_LOADER) {
-                ShowPopupDropdown(hwnd, hBtnLoader, LOADERS, 5, ID_MENU_BASE + 20);
+                const char* loaders[5] = { "Vanilla", "Fabric", "Forge", "NeoForge", "Quilt" };
+                int sel = ShowSimplePicker(hwnd, hBtnLoader, loaders, 5, loaderIdx);
+                if (sel >= 0 && sel < 5) {
+                    loaderIdx = sel;
+                    SetWindowTextA(hBtnLoader, loaders[sel]);
+                }
             }
             else if (wmId == ID_COMBO_VERSION) {
-                RebuildVersionList();
-                RECT rc;
-                GetWindowRect(hBtnVersion, &rc);
-                HMENU hMenu = CreatePopupMenu();
-                for (int i = 0; i < activeVersionCount; i++) {
-                    UINT flags = MF_STRING | ((i > 0 && i % 28 == 0) ? MF_MENUBARBREAK : 0);
-                    AppendMenuA(hMenu, flags, ID_MENU_BASE + 100 + i, activeVersions[i]);
-                }
-                TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom + 2, 0, hwnd, NULL);
-                DestroyMenu(hMenu);
+                if (activeVersionCount == 0) RebuildVersionList();
+                ShowVersionPicker(hwnd);
             }
             else if (wmId == ID_BTN_TOGGLE_SNAP) {
                 showSnapshots = !showSnapshots;
@@ -1770,6 +2438,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             }
             else if (wmId == ID_BTN_IMPORT_MOD) {
                 ImportModJar(hwnd);
+            }
+            else if (wmId == ID_BTN_IMPORT_WORLD) {
+                ImportWorldZip(hwnd);
             }
             else if (wmId == ID_BTN_LOGIN) {
                 char* gameDir = (char*)calloc(MAX_PATH, 1);
@@ -1897,6 +2568,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    timeBeginPeriod(1);
 
     const char* CLASS_NAME = "PortableMCAppleGradientGUI";
 
@@ -1915,7 +2587,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     HWND hwnd = CreateWindowExA(
         WS_EX_APPWINDOW, CLASS_NAME, "PortableMC",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 525, 495,
         NULL, NULL, hInstance, NULL
     );
@@ -1933,6 +2605,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         DispatchMessage(&msg);
     }
 
+    timeEndPeriod(1);
     CoUninitialize();
     return 0;
 }
