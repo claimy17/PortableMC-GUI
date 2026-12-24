@@ -25,7 +25,7 @@ jobs:
       - name: Compile and Package Linux Installer
         run: |
           mkdir -p linux-pkg
-          gcc launcher_linux.c modrinth.c -o linux-pkg/PortableMC-GUI `pkg-config --cflags --libs gtk+-3.0` -lm -Os -s -lwinmm
+          gcc launcher_linux.c modrinth.c -o linux-pkg/PortableMC-GUI `pkg-config --cflags --libs gtk+-3.0` -lm -Os -s
           chmod +x linux-pkg/PortableMC-GUI
           cp icon.png linux-pkg/icon.png || true
 
@@ -104,7 +104,7 @@ jobs:
           mkdir -p PortableMC-GUI.app/Contents/MacOS
           mkdir -p PortableMC-GUI.app/Contents/Resources
           cp icon.png PortableMC-GUI.app/Contents/Resources/icon.png || true
-          clang -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 launcher_mac.m modrinth.c -framework Cocoa -o PortableMC-GUI.app/Contents/MacOS/PortableMC-GUI -Os
+          clang -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 launcher_mac.m modrinth.c -framework Cocoa -framework QuartzCore -o PortableMC-GUI.app/Contents/MacOS/PortableMC-GUI -Os
           cat << 'EOF' > PortableMC-GUI.app/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
@@ -157,16 +157,15 @@ jobs:
           (
           echo 1 ICON "icon.ico"
           echo 1 VERSIONINFO
-          echo FILEVERSION 1,0,0,0
-          echo PRODUCTVERSION 1,0,0,0
+          echo FILEVERSION 1,4,0,0
+          echo PRODUCTVERSION 1,4,0,0
           echo BEGIN
           echo   BLOCK "StringFileInfo"
           echo   BEGIN
           echo     BLOCK "040904b0"
           echo     BEGIN
-          echo       VALUE "CompanyName", "Seby17S"
+          echo       VALUE "CompanyName", "Sebyもく17"
           echo       VALUE "FileDescription", "PortableMC Lightweight GUI"
-          echo       VALUE "FileVersion", "1.0.0.0"
           echo       VALUE "OriginalFilename", "PortableMC-GUI.exe"
           echo       VALUE "ProductName", "PortableMC GUI"
           echo     END
@@ -178,7 +177,7 @@ jobs:
           echo END
           ) > app.rc
           windres app.rc -O coff -o app.res
-          gcc -Wall launcher.c modrinth.c app.res -o PortableMC-GUI.exe -mwindows -static -static-libgcc -lcomctl32 -lshell32 -lgdi32 -lmsimg32 -ldwmapi -luxtheme -lole32 -lwininet -Os -s
+          gcc -Wall launcher.c modrinth.c app.res -o PortableMC-GUI.exe -mwindows -static -static-libgcc -lcomctl32 -lshell32 -lgdi32 -lmsimg32 -ldwmapi -luxtheme -lole32 -lwininet -lwinmm -Os -s
           certutil -hashfile PortableMC-GUI.exe SHA256 > PortableMC-GUI.exe.sha256
 
       - name: Upload Windows Artifact
