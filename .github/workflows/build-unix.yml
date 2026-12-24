@@ -25,7 +25,7 @@ jobs:
       - name: Compile and Package Linux Installer
         run: |
           mkdir -p linux-pkg
-          gcc launcher_linux.c modrinth.c -o linux-pkg/PortableMC-GUI `pkg-config --cflags --libs gtk+-3.0` -lm -Os -s
+          gcc launcher_linux.c modrinth.c -o linux-pkg/PortableMC-GUI `pkg-config --cflags --libs gtk+-3.0` -lm -Os -s -lwinmm
           chmod +x linux-pkg/PortableMC-GUI
           cp icon.png linux-pkg/icon.png || true
 
