@@ -4,7 +4,7 @@
 <img width="521" height="493" alt="Screenshot 2026-12-26 231355" src="https://github.com/user-attachments/assets/30ab6740-c696-499e-8c5b-8b55f5a93715" />
 <img width="521" height="493" alt="Screenshot 2026-12-26 231317" src="https://github.com/user-attachments/assets/8fbd0fe8-0adb-4699-9e90-9ae135f9f70f" />
 
-A fast, lightweight, native graphical user interface built in pure **C / Objective-C** for **[PortableMC](https://github.com)** across **Windows**, **Linux**, and **macOS**, featuring zero heavy runtime dependencies, native system toolkits (Win32, GTK3, Cocoa), and built-in Modrinth integration.
+A fast, lightweight, native graphical user interface built in pure **C / Objective-C** for **[PortableMC](https://github.com/theorzr/portablemc)** across **Windows**, **Linux**, and **macOS**, featuring zero heavy runtime dependencies, native system toolkits (Win32, GTK3, Cocoa), and built-in Modrinth integration.
 
 ---
 
