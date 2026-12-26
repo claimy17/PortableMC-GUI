@@ -20,7 +20,7 @@ A fast, lightweight, native graphical user interface built in pure **C / Objecti
 - **Auto-Close Mode (`0 MB RAM` in-game)**: Automatically closes the launcher the moment Minecraft starts, freeing up 100% of background memory for maximum FPS.
 - **Isolated Version Instances (`Isolated`)**: Keep mods, worlds, skins, and configurations separated per Minecraft version inside `instances/<version>/` to prevent mod conflicts.
 - **Automatic Offline Skin & Cape Setup**: Importing a `.png` skin or cape automatically configures `CustomSkinLoader` and downloads the right version from Modrinth if missing.
-- **Live Mojang Version Manifest**: Automatically fetches the latest official releases, snapshots, and classic/beta versions from Mojang's servers with an offline fallback list.
+- **Auto-Updating Version List *(Requires Internet)***: Automatically loads every new Minecraft release, snapshot, alpha, and beta version directly from Mojang as soon as it comes out *(an internet connection is required to view all versions; otherwise, an offline fallback list is shown)*.
 - **Dual Authentication & Mod Loaders**: Supports offline usernames and Microsoft device-code login (`https://microsoft.com`), compatible with **Vanilla**, **Fabric**, **Forge**, **NeoForge**, and **Quilt**.
 - **Persistent Configuration**: Automatically saves your theme (Light/Dark), username, mod loader, game directory, and preferences across sessions.
 
