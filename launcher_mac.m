@@ -65,10 +65,11 @@ static void mkdir_p_mac(const char *path) {
     CGFloat h = b.size.height;
 
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat topComps[4] = self.isDark ? (CGFloat[]){38/255.0, 38/255.0, 42/255.0, 0.96}
-                                      : (CGFloat[]){252/255.0, 252/255.0, 255/255.0, 0.96};
-    CGFloat botComps[4] = self.isDark ? (CGFloat[]){18/255.0, 18/255.0, 20/255.0, 0.96}
-                                      : (CGFloat[]){228/255.0, 232/255.0, 240/255.0, 0.96};
+    CGFloat *topComps = self.isDark ? (CGFloat[]){38/255.0, 38/255.0, 42/255.0, 0.96}
+                                    : (CGFloat[]){252/255.0, 252/255.0, 255/255.0, 0.96};
+    CGFloat *botComps = self.isDark ? (CGFloat[]){18/255.0, 18/255.0, 20/255.0, 0.96}
+                                    : (CGFloat[]){228/255.0, 232/255.0, 240/255.0, 0.96};
+
     CGFloat allComps[8] = {
         topComps[0], topComps[1], topComps[2], topComps[3],
         botComps[0], botComps[1], botComps[2], botComps[3]
@@ -924,7 +925,7 @@ static void mkdir_p_mac(const char *path) {
 
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(25, 108, 465, 126)];
     [scroll setHasVerticalScroller:YES];
-    [scroll setBorderType:NSBezelBorderType];
+    [scroll setBorderType:NSBezelBorder];
     self.txtLog = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 465, 126)];
     [self.txtLog setEditable:NO];
     [self.txtLog setString:@"Ready.\n"];
