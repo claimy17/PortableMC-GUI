@@ -1,6 +1,6 @@
 # PortableMC Lightweight GUI   <img width="64" height="35" alt="icon" src="https://github.com/user-attachments/assets/5e835cd6-a222-437b-b25e-24a15a216fbd" />
 
-<img width="521" height="493" alt="Screenshot 2026-12-26 231317" src="https://github.com/user-attachments/assets/c0886b31-b60d-41ff-ac71-b7214ad33643" />
+<img width="521" height="493" alt="Screenshot 2026-12-26 231355" src="https://github.com/user-attachments/assets/caf19391-4944-440f-9ba0-7277e0f45226" />
 <img width="521" height="493" alt="Screenshot 2026-12-26 231317" src="https://github.com/user-attachments/assets/98f8468e-9cc8-479a-99f0-81122f23af02" />
 
 A fast, lightweight, native graphical user interface built in pure **C / Objective-C** for **[PortableMC](https://github.com)** across **Windows**, **Linux**, and **macOS**, featuring zero heavy runtime dependencies, native system toolkits (Win32, GTK3, Cocoa), and built-in Modrinth integration.
